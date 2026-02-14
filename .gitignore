@@ -1,0 +1,21 @@
+# secrets
+**/.env
+**/.env.*
+
+# python
+**/__pycache__/
+**/*.py[cod]
+
+# venv
+**/venv/
+**/.venv/
+
+# sqlite
+**/*.db
+
+# logs
+**/*.log
+
+# editor
+**/.vscode/
+**/.idea/

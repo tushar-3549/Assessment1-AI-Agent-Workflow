@@ -1,0 +1,279 @@
+{
+  "name": "AI Lead Intake (Webhook \u2192 LLM \u2192 Store \u2192 Reply)",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "lead-intake",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "Webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        300,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const msg = ($json.message || '').trim();\nif (!msg) {\n  return [{ json: { ok:false, error:'EMPTY_MESSAGE', reply:'Please provide a message.' } }];\n}\nreturn [{ json: { ok:true, raw_message: msg } }];"
+      },
+      "id": "Validate Input",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        520,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.ok}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      },
+      "id": "If Valid",
+      "name": "If Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        740,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are an automation agent for lead triage. Output ONLY valid JSON. No extra text."
+          },
+          {
+            "role": "user",
+            "content": "Classify this lead message into one of: Sales, Support, Spam. Also extract fields: name, company, requirement.\n\nRules:\n- If unknown, set field to null.\n- Do not invent facts.\n- Output JSON exactly in this schema:\n{\n  \"intent\": \"Sales|Support|Spam\",\n  \"name\": string|null,\n  \"company\": string|null,\n  \"requirement\": string|null,\n  \"confidence\": number,\n  \"reason\": string\n}\n\nMessage:\n{{$json.raw_message}}"
+          }
+        ],
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "LLM Classify+Extract",
+      "name": "LLM Classify+Extract",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 2,
+      "position": [
+        980,
+        180
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "function safeParse(x){\n  try { return JSON.parse(x); } catch(e){ return null; }\n}\n\nconst raw = $node[\"Validate Input\"].json.raw_message;\nconst content = $json.choices?.[0]?.message?.content || $json.data || $json.text || '';\nconst parsed = typeof content === 'string' ? safeParse(content) : content;\n\nif (!parsed || !parsed.intent) {\n  const m = raw.toLowerCase();\n  let intent = 'Sales';\n  if (m.includes('refund') || m.includes('issue') || m.includes('problem') || m.includes('support') || m.includes('login')) intent = 'Support';\n  if (m.includes('free money') || m.includes('crypto') || m.includes('win') || m.includes('lottery')) intent = 'Spam';\n  return [{ json: {\n    raw_message: raw,\n    intent,\n    name: null,\n    company: null,\n    requirement: raw,\n    confidence: 0.3,\n    reason: 'Fallback rule-based classification (LLM failed)'\n  }}];\n}\n\nreturn [{ json: {\n  raw_message: raw,\n  intent: parsed.intent,\n  name: parsed.name ?? null,\n  company: parsed.company ?? null,\n  requirement: parsed.requirement ?? null,\n  confidence: Number(parsed.confidence ?? 0.5),\n  reason: parsed.reason ?? ''\n}}];"
+      },
+      "id": "Normalize + Fallback",
+      "name": "Normalize + Fallback",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4.1-mini",
+        "messages": [
+          {
+            "role": "system",
+            "content": "You write short, professional auto-replies. Keep it under 80 words."
+          },
+          {
+            "role": "user",
+            "content": "Write an automated reply for this lead.\nIntent: {{$json.intent}}\nName: {{$json.name}}\nCompany: {{$json.company}}\nRequirement: {{$json.requirement}}\n\nRules:\n- If intent=Spam, politely decline.\n- If Sales, ask 2 clarifying questions and propose a short call.\n- If Support, acknowledge issue and ask for 2 required details.\nReturn plain text only."
+          }
+        ],
+        "options": {
+          "temperature": 0.2
+        }
+      },
+      "id": "LLM Generate Reply",
+      "name": "LLM Generate Reply",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        180
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "OpenAI Account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "functionCode": "const reply = $json.choices?.[0]?.message?.content || 'Thanks! We received your message.';\nconst lead = $node['Normalize + Fallback'].json;\nreturn [{ json: {\n  ...lead,\n  reply: reply.trim(),\n  ok: true\n}}];"
+      },
+      "id": "Attach Reply",
+      "name": "Attach Reply",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        1700,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "requestMethod": "POST",
+        "url": "http://localhost:8001/store",
+        "jsonParameters": true,
+        "options": {
+          "timeout": 30000,
+          "retryOnFail": true,
+          "maxTries": 3
+        },
+        "bodyParametersJson": "={{JSON.stringify($json)}}"
+      },
+      "id": "Store to SQLite (API)",
+      "name": "Store to SQLite (API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1940,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "responseBody": "={{$json.reply ? { ok:true, reply:$json.reply, intent:$json.intent, confidence:$json.confidence, fields:{name:$json.name, company:$json.company, requirement:$json.requirement} } : { ok:false, reply:'Thanks! We received your message.' }}}",
+        "responseCode": 200
+      },
+      "id": "Return Response",
+      "name": "Return Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2180,
+        260
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "If Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If Valid": {
+      "main": [
+        [
+          {
+            "node": "LLM Classify+Extract",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Classify+Extract": {
+      "main": [
+        [
+          {
+            "node": "Normalize + Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + Fallback": {
+      "main": [
+        [
+          {
+            "node": "LLM Generate Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Generate Reply": {
+      "main": [
+        [
+          {
+            "node": "Attach Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Reply": {
+      "main": [
+        [
+          {
+            "node": "Store to SQLite (API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store to SQLite (API)": {
+      "main": [
+        [
+          {
+            "node": "Return Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}
